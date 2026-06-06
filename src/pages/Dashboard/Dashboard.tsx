@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { useUserStore } from "../../store/user";
 import { useProjectStore } from "../../store/project";
@@ -48,10 +48,41 @@ const StatIcon = ({ type }: { type: string }) => {
 export default function Dashboard() {
   const navigate = useNavigate();
   const { currentUser } = useUserStore();
-  const { projects, getProcessesByProjectId } = useProjectStore();
-  const { getMessagesByUser, getApprovalsByApprover, unreadCount, pendingApprovalsCount } = useMessageStore();
+  const { projects, fetchProjects } = useProjectStore();
+  const {
+    getMessagesByUser,
+    getApprovalsByApprover,
+    unreadCount,
+    pendingApprovalsCount,
+    fetchApprovals,
+    fetchMessages,
+  } = useMessageStore();
 
-  const userId = currentUser?.id || "u-001";
+  const [loading, setLoading] = useState(true);
+
+  const userId = currentUser?.id || "";
+
+  useEffect(() => {
+    if (!userId) return;
+    let mounted = true;
+    const loadData = async () => {
+      try {
+        await Promise.all([
+          fetchProjects(),
+          fetchApprovals(userId),
+          fetchMessages({ userId }),
+        ]);
+      } catch (err) {
+        console.error("加载数据失败:", err);
+      } finally {
+        if (mounted) setLoading(false);
+      }
+    };
+    loadData();
+    return () => {
+      mounted = false;
+    };
+  }, [userId, fetchProjects, fetchApprovals, fetchMessages]);
 
   const stats = useMemo(() => {
     const totalProjects = projects.length;
@@ -94,6 +125,20 @@ export default function Dashboard() {
       .sort((a, b) => new Date(b.time).getTime() - new Date(a.time).getTime())
       .slice(0, 10);
   }, [projects, userMessages]);
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center py-32">
+        <div className="flex flex-col items-center gap-4">
+          <svg className="animate-spin w-10 h-10 text-gold-500" fill="none" viewBox="0 0 24 24">
+            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+          </svg>
+          <p className="text-sm text-heritage-500 font-hei">正在加载工作台数据...</p>
+        </div>
+      </div>
+    );
+  }
 
   const statCards = [
     {

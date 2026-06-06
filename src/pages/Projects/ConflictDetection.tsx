@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import ReactECharts from "echarts-for-react";
 import {
@@ -22,6 +22,7 @@ import {
   Eye,
   BookOpen,
   User,
+  Loader2,
 } from "lucide-react";
 import { useProjectStore } from "../../store/project";
 import { useMessageStore } from "../../store/message";
@@ -58,18 +59,41 @@ export default function ConflictDetection() {
   const designPlans = useProjectStore((s) =>
     s.getDesignPlansByProjectId(projectId || "")
   );
+  const fetchProject = useProjectStore((s) => s.fetchProject);
+  const fetchDesignPlans = useProjectStore((s) => s.fetchDesignPlans);
+  const fetchProjects = useProjectStore((s) => s.fetchProjects);
   const pushMessage = useMessageStore((s) => s.pushMessage);
   const addApproval = useMessageStore((s) => s.addApproval);
   const currentUser = useUserStore((s) => s.currentUser);
 
-  const [selectedPlan, setSelectedPlan] = useState<DesignPlan | null>(
-    designPlans[0] || null
-  );
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [selectedPlan, setSelectedPlan] = useState<DesignPlan | null>(null);
   const [severityFilter, setSeverityFilter] = useState<"all" | "high" | "medium" | "low">("all");
   const [typeFilter, setTypeFilter] = useState<"all" | ConflictItem["type"]>("all");
   const [scanning, setScanning] = useState(false);
   const [showApprovalModal, setShowApprovalModal] = useState(false);
   const [approvalRemark, setApprovalRemark] = useState("");
+
+  useEffect(() => {
+    if (!projectId) return;
+    const load = async () => {
+      setLoading(true);
+      await Promise.all([
+        fetchProject(projectId),
+        fetchDesignPlans(projectId),
+        fetchProjects().catch(() => []),
+      ]);
+      setLoading(false);
+    };
+    load();
+  }, [projectId, fetchProject, fetchDesignPlans, fetchProjects]);
+
+  useEffect(() => {
+    if (designPlans.length > 0 && !selectedPlan) {
+      setSelectedPlan(designPlans[0]);
+    }
+  }, [designPlans, selectedPlan]);
 
   const conflicts = useMemo<ConflictItem[]>(() => {
     if (!project || !selectedPlan) return [];
@@ -163,34 +187,44 @@ export default function ConflictDetection() {
     };
   }, [conflicts]);
 
-  const handleScan = () => {
+  const handleScan = async () => {
+    if (!projectId) return;
     setScanning(true);
-    setTimeout(() => setScanning(false), 1500);
+    try {
+      await fetchDesignPlans(projectId);
+    } finally {
+      setTimeout(() => setScanning(false), 1000);
+    }
   };
 
-  const handleSubmitApproval = () => {
+  const handleSubmitApproval = async () => {
     if (!project || !currentUser) return;
-    addApproval({
-      type: "design",
-      title: `冲突复核申请：${project.name}`,
-      targetId: project.id,
-      projectId: project.id,
-      projectName: project.name,
-      applicant: currentUser.name,
-      submittedAt: new Date().toISOString(),
-      deadline: new Date(Date.now() + 3 * 86400000).toISOString(),
-      approverId: "u-001",
-    });
-    pushMessage({
-      toUserId: "u-001",
-      type: "approval",
-      title: `冲突复核待审批：${project.name}`,
-      content: `检测到 ${stats.total} 个冲突点，其中高风险 ${stats.high} 项，请审批。${approvalRemark ? `\n备注：${approvalRemark}` : ""}`,
-      relatedId: { type: "project", id: project.id },
-      urgent: stats.high > 0,
-    });
-    setShowApprovalModal(false);
-    setApprovalRemark("");
+    setSubmitting(true);
+    try {
+      addApproval({
+        type: "design",
+        title: `冲突复核申请：${project.name}`,
+        targetId: project.id,
+        projectId: project.id,
+        projectName: project.name,
+        applicant: currentUser.name,
+        submittedAt: new Date().toISOString(),
+        deadline: new Date(Date.now() + 3 * 86400000).toISOString(),
+        approverId: "u-001",
+      });
+      pushMessage({
+        toUserId: "u-001",
+        type: "approval",
+        title: `冲突复核待审批：${project.name}`,
+        content: `检测到 ${stats.total} 个冲突点，其中高风险 ${stats.high} 项，请审批。${approvalRemark ? `\n备注：${approvalRemark}` : ""}`,
+        relatedId: { type: "project", id: project.id },
+        urgent: stats.high > 0,
+      });
+      setShowApprovalModal(false);
+      setApprovalRemark("");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const historyCompareOption = useMemo(() => {
@@ -271,6 +305,15 @@ export default function ConflictDetection() {
     };
   }, [project, allProjects]);
 
+  if (loading) {
+    return (
+      <div className="p-8 flex flex-col items-center justify-center text-heritage-500 min-h-[60vh]">
+        <Loader2 className="w-10 h-10 mx-auto mb-3 animate-spin text-gold-500" />
+        <p>加载中...</p>
+      </div>
+    );
+  }
+
   if (!project) {
     return (
       <div className="p-8 text-center text-heritage-500">
@@ -308,14 +351,18 @@ export default function ConflictDetection() {
           </button>
           <button
             onClick={() => setShowApprovalModal(true)}
-            disabled={stats.total === 0}
+            disabled={stats.total === 0 || submitting}
             className={cn(
               "btn-primary flex items-center gap-2",
-              stats.total === 0 && "opacity-50 cursor-not-allowed"
+              (stats.total === 0 || submitting) && "opacity-50 cursor-not-allowed"
             )}
           >
-            <Send className="w-4 h-4" />
-            提交审批
+            {submitting ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Send className="w-4 h-4" />
+            )}
+            {submitting ? "提交中..." : "提交审批"}
           </button>
         </div>
       </div>
@@ -626,12 +673,23 @@ export default function ConflictDetection() {
             </div>
 
             <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-gold-200/50">
-              <button onClick={() => setShowApprovalModal(false)} className="btn-secondary">
+              <button onClick={() => setShowApprovalModal(false)} className="btn-secondary" disabled={submitting}>
                 取消
               </button>
-              <button onClick={handleSubmitApproval} className="btn-primary flex items-center gap-2">
-                <Send className="w-4 h-4" />
-                确认提交
+              <button
+                onClick={handleSubmitApproval}
+                disabled={submitting}
+                className={cn(
+                  "btn-primary flex items-center gap-2",
+                  submitting && "opacity-70 cursor-not-allowed"
+                )}
+              >
+                {submitting ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Send className="w-4 h-4" />
+                )}
+                {submitting ? "提交中..." : "确认提交"}
               </button>
             </div>
           </div>

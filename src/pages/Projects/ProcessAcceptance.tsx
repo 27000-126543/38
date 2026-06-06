@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
@@ -57,6 +57,8 @@ export default function ProcessAcceptance() {
   const navigate = useNavigate();
   const project = useProjectStore((s) => s.getProjectById(projectId || ""));
   const processes = useProjectStore((s) => s.getProcessesByProjectId(projectId || ""));
+  const fetchProject = useProjectStore((s) => s.fetchProject);
+  const fetchProcesses = useProjectStore((s) => s.fetchProcesses);
   const submitAcceptance = useProjectStore((s) => s.submitAcceptance);
   const createPaymentNode = useProjectStore((s) => s.createPaymentNode);
   const pushMessage = useMessageStore((s) => s.pushMessage);
@@ -64,8 +66,24 @@ export default function ProcessAcceptance() {
   const currentUser = useUserStore((s) => s.currentUser);
   const getUserById = useUserStore((s) => s.getUserById);
 
+  const [loading, setLoading] = useState(true);
+
   const process = processes.find((p) => p.id === processId);
   const keyProcesses = processes.filter((p) => p.isKeyProcess);
+
+  useEffect(() => {
+    const load = async () => {
+      if (!projectId || !processId) return;
+      setLoading(true);
+      try {
+        await fetchProject(projectId);
+        await fetchProcesses(projectId);
+      } finally {
+        setLoading(false);
+      }
+    };
+    load();
+  }, [projectId, processId, fetchProject, fetchProcesses]);
 
   const [standards, setStandards] = useState<StandardItem[]>(() => {
     if (process?.acceptance?.standards?.length) {
@@ -87,61 +105,71 @@ export default function ProcessAcceptance() {
     );
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!process || !project || !currentUser) return;
     if (autoResult === "pending") return;
 
     setSubmitting(true);
 
-    const inspectionReport = reportFiles[0]
-      ? uploadedToFileData(reportFiles[0])
-      : process.acceptance?.inspectionReport;
+    try {
+      const inspectionReport = reportFiles[0]
+        ? uploadedToFileData(reportFiles[0])
+        : process.acceptance?.inspectionReport;
 
-    submitAcceptance(process.id, {
-      inspectorId: currentUser.id,
-      inspectionReport,
-      result: autoResult,
-      standards,
-      remark,
-    });
-
-    if (autoResult === "qualified" && process.paymentAmount) {
-      const existingPayments = useProjectStore
-        .getState()
-        .getPaymentsByProjectId(project.id);
-      if (!existingPayments.some((p) => p.processId === process.id)) {
-        createPaymentNode(project.id, process.id, process.name, process.paymentAmount);
-      }
-    }
-
-    pushMessage({
-      toUserId: project.participants.culturalUnitId || currentUser.id,
-      type: "acceptance",
-      title: `${process.name} 验收${autoResult === "qualified" ? "合格" : "不合格"}`,
-      content: `项目《${project.name}》工序「${process.name}」验收${autoResult === "qualified" ? "合格" : "不合格"}，共判定 ${standards.length} 项标准。${autoResult === "unqualified" ? "请及时组织整改。" : "可进入下一工序或申请付款。"}`,
-      relatedId: { type: "acceptance", id: process.id, projectId: project.id },
-      urgent: autoResult === "unqualified",
-    });
-
-    if (autoResult === "unqualified") {
-      addApproval({
-        type: "rectification",
-        title: `整改通知：${process.name}`,
-        targetId: process.id,
-        projectId: project.id,
-        projectName: project.name,
-        applicant: currentUser.name,
-        submittedAt: new Date().toISOString(),
-        deadline: new Date(Date.now() + 7 * 86400000).toISOString(),
-        approverId: project.participants.constructionTeamId || currentUser.id,
+      await submitAcceptance(process.id, {
+        inspectorId: currentUser.id,
+        inspectionReport,
+        result: autoResult,
+        standards,
+        remark,
       });
-    }
 
-    setTimeout(() => {
-      setSubmitting(false);
+      if (autoResult === "qualified" && process.paymentAmount) {
+        const existingPayments = useProjectStore
+          .getState()
+          .getPaymentsByProjectId(project.id);
+        if (!existingPayments.some((p) => p.processId === process.id)) {
+          await createPaymentNode(project.id, process.id, process.name, process.paymentAmount);
+        }
+      }
+
+      pushMessage({
+        toUserId: project.participants.culturalUnitId || currentUser.id,
+        type: "acceptance",
+        title: `${process.name} 验收${autoResult === "qualified" ? "合格" : "不合格"}`,
+        content: `项目《${project.name}》工序「${process.name}」验收${autoResult === "qualified" ? "合格" : "不合格"}，共判定 ${standards.length} 项标准。${autoResult === "unqualified" ? "请及时组织整改。" : "可进入下一工序或申请付款。"}`,
+        relatedId: { type: "acceptance", id: process.id, projectId: project.id },
+        urgent: autoResult === "unqualified",
+      });
+
+      if (autoResult === "unqualified") {
+        addApproval({
+          type: "rectification",
+          title: `整改通知：${process.name}`,
+          targetId: process.id,
+          projectId: project.id,
+          projectName: project.name,
+          applicant: currentUser.name,
+          submittedAt: new Date().toISOString(),
+          deadline: new Date(Date.now() + 7 * 86400000).toISOString(),
+          approverId: project.participants.constructionTeamId || currentUser.id,
+        });
+      }
+
       navigate(-1);
-    }, 800);
+    } finally {
+      setSubmitting(false);
+    }
   };
+
+  if (loading) {
+    return (
+      <div className="p-8 text-center text-heritage-500">
+        <div className="w-12 h-12 mx-auto mb-3 border-4 border-gold-300 border-t-gold-600 rounded-full animate-spin" />
+        <p>加载中...</p>
+      </div>
+    );
+  }
 
   if (!project || !process) {
     return (

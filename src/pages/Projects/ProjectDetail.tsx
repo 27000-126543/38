@@ -1,8 +1,7 @@
-import { useState, useMemo } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useProjectStore } from "../../store/project";
 import { useUserStore } from "../../store/user";
-import { useMessageStore } from "../../store/message";
 import {
   formatCurrency,
   formatDate,
@@ -15,14 +14,13 @@ import {
   acceptanceResultLabel,
   paymentStatusLabel,
   materialChangeStatusLabel,
-  userRoleLabel,
   formatFileSize,
   calculateProgressDeviation,
   isOverdue,
   getDaysFromNow,
 } from "../../utils";
 import { cn } from "../../lib/utils";
-import type { ProjectStatus, Project, DesignPlan, WorkProcess, PaymentNode, MaterialChange } from "../../types";
+import type { Project, DesignPlan, WorkProcess, PaymentNode, MaterialChange, User } from "../../types";
 
 type TabKey = "apply" | "design" | "construction" | "acceptance" | "finance";
 
@@ -78,15 +76,116 @@ export default function ProjectDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<TabKey>("apply");
+  const [loading, setLoading] = useState(true);
 
-  const { getProjectById, getDesignPlansByProjectId, getProcessesByProjectId, getMaterialChangesByProjectId, getPaymentsByProjectId } = useProjectStore();
+  const {
+    getProjectById,
+    getDesignPlansByProjectId,
+    getProcessesByProjectId,
+    getMaterialChangesByProjectId,
+    getPaymentsByProjectId,
+    fetchProject,
+    fetchProcesses,
+    fetchDesignPlans,
+    fetchMaterialChanges,
+    fetchPayments,
+  } = useProjectStore();
   const { getUserById } = useUserStore();
+
+  useEffect(() => {
+    if (!id) return;
+    let mounted = true;
+    const loadData = async () => {
+      setLoading(true);
+      try {
+        await Promise.all([
+          fetchProject(id),
+          fetchProcesses(id),
+          fetchDesignPlans(id),
+          fetchMaterialChanges(id),
+          fetchPayments(id),
+        ]);
+      } catch (err) {
+        console.error("加载项目详情失败:", err);
+      } finally {
+        if (mounted) setLoading(false);
+      }
+    };
+    loadData();
+    return () => {
+      mounted = false;
+    };
+  }, [id, fetchProject, fetchProcesses, fetchDesignPlans, fetchMaterialChanges, fetchPayments]);
 
   const project = useMemo(() => (id ? getProjectById(id) : undefined), [id, getProjectById]);
   const designPlans = useMemo(() => (id ? getDesignPlansByProjectId(id) : []), [id, getDesignPlansByProjectId]);
   const processes = useMemo(() => (id ? getProcessesByProjectId(id) : []), [id, getProcessesByProjectId]);
   const materialChanges = useMemo(() => (id ? getMaterialChangesByProjectId(id) : []), [id, getMaterialChangesByProjectId]);
   const payments = useMemo(() => (id ? getPaymentsByProjectId(id) : []), [id, getPaymentsByProjectId]);
+
+  const overallProgress = useMemo(() => {
+    if (processes.length === 0) return { actual: 0, planned: 0 };
+    return {
+      actual: Math.round(processes.reduce((s, p) => s + p.progress, 0) / processes.length),
+      planned: Math.round(processes.reduce((s, p) => s + p.plannedProgress, 0) / processes.length),
+    };
+  }, [processes]);
+
+  if (loading) {
+    return (
+      <div className="space-y-6">
+        <div className="h-5 w-24 bg-heritage-100 rounded animate-pulse" />
+        <div className="relative overflow-hidden rounded-md border border-gold-200/60 bg-heritage-gradient">
+          <div className="p-6 md:p-8">
+            <div className="flex flex-col lg:flex-row lg:items-start gap-6">
+              <div className="w-full lg:w-64 aspect-[4/3] rounded-md bg-heritage-700/30 animate-pulse" />
+              <div className="flex-1 space-y-4">
+                <div className="flex gap-2">
+                  <div className="h-6 w-16 bg-heritage-100/30 rounded animate-pulse" />
+                  <div className="h-6 w-20 bg-heritage-100/30 rounded animate-pulse" />
+                </div>
+                <div className="h-8 w-3/4 bg-heritage-100/30 rounded animate-pulse" />
+                <div className="h-6 w-1/2 bg-heritage-100/30 rounded animate-pulse" />
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                  {Array.from({ length: 4 }).map((_, i) => (
+                    <div key={i} className="space-y-2">
+                      <div className="h-3 w-16 bg-heritage-100/30 rounded animate-pulse" />
+                      <div className="h-6 w-20 bg-heritage-100/30 rounded animate-pulse" />
+                    </div>
+                  ))}
+                </div>
+                <div className="h-4 w-2/3 bg-heritage-100/30 rounded animate-pulse" />
+              </div>
+            </div>
+          </div>
+        </div>
+        <div className="card-heritage overflow-hidden">
+          <div className="border-b border-gold-200/60 px-2">
+            <div className="flex gap-2 py-3.5 px-5">
+              {Array.from({ length: 5 }).map((_, i) => (
+                <div key={i} className="h-5 w-16 bg-heritage-100 rounded animate-pulse" />
+              ))}
+            </div>
+          </div>
+          <div className="p-5 md:p-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              {Array.from({ length: 2 }).map((_, i) => (
+                <div key={i} className="card-heritage p-5 space-y-3">
+                  <div className="h-6 w-24 bg-heritage-100 rounded animate-pulse" />
+                  {Array.from({ length: 5 }).map((_, j) => (
+                    <div key={j} className="flex gap-4">
+                      <div className="h-4 w-20 bg-heritage-100 rounded animate-pulse shrink-0" />
+                      <div className="h-4 w-32 bg-heritage-100 rounded animate-pulse" />
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (!project) {
     return (
@@ -102,14 +201,6 @@ export default function ProjectDetail() {
   const budgetUsedPercent = project.budget?.estimatedBudget
     ? Math.min(100, Math.round((project.budget.budgetUsed / project.budget.estimatedBudget) * 100))
     : 0;
-
-  const overallProgress = useMemo(() => {
-    if (processes.length === 0) return { actual: 0, planned: 0 };
-    return {
-      actual: Math.round(processes.reduce((s, p) => s + p.progress, 0) / processes.length),
-      planned: Math.round(processes.reduce((s, p) => s + p.plannedProgress, 0) / processes.length),
-    };
-  }, [processes]);
 
   const deviation = calculateProgressDeviation(overallProgress.planned, overallProgress.actual);
 
@@ -305,7 +396,7 @@ export default function ProjectDetail() {
   );
 }
 
-function ApplyTab({ project, getUserById }: { project: Project; getUserById: (id: string) => any }) {
+function ApplyTab({ project, getUserById }: { project: Project; getUserById: (id: string) => User | undefined }) {
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -425,7 +516,7 @@ function ApplyTab({ project, getUserById }: { project: Project; getUserById: (id
   );
 }
 
-function DesignTab({ plans, getUserById }: { plans: DesignPlan[]; getUserById: (id: string) => any }) {
+function DesignTab({ plans, getUserById }: { plans: DesignPlan[]; getUserById: (id: string) => User | undefined }) {
   if (plans.length === 0) {
     return (
       <div className="text-center py-16 text-heritage-400">
@@ -665,7 +756,7 @@ function ConstructionTab({ processes, deviation }: { processes: WorkProcess[]; d
   );
 }
 
-function AcceptanceTab({ processes, getUserById }: { processes: WorkProcess[]; getUserById: (id: string) => any }) {
+function AcceptanceTab({ processes, getUserById }: { processes: WorkProcess[]; getUserById: (id: string) => User | undefined }) {
   const accepted = processes.filter(p => p.acceptance);
 
   if (accepted.length === 0) {

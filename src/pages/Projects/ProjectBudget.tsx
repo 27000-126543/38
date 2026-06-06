@@ -13,6 +13,7 @@ import {
   BarChart3,
   AlertCircle,
   CheckCircle2,
+  Loader2,
 } from "lucide-react";
 import { useProjectStore } from "../../store/project";
 import { useMessageStore } from "../../store/message";
@@ -25,7 +26,8 @@ import {
   getDaysBetween,
 } from "../../utils";
 import { cn } from "../../lib/utils";
-import type { WorkProcess } from "../../types";
+import type { WorkProcess, ProjectBudget as ProjectBudgetType } from "../../types";
+import type { FinanceOverview } from "../../services/api";
 
 export default function ProjectBudget() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -34,23 +36,46 @@ export default function ProjectBudget() {
   const processes = useProjectStore((s) =>
     s.getProcessesByProjectId(projectId || "")
   );
+  const financeOverviews = useProjectStore((s) => s.financeOverviews);
+  const fetchProject = useProjectStore((s) => s.fetchProject);
+  const fetchProcesses = useProjectStore((s) => s.fetchProcesses);
+  const fetchFinanceOverview = useProjectStore((s) => s.fetchFinanceOverview);
   const updateProjectBudget = useProjectStore((s) => s.updateProjectBudget);
   const updateProjectStatus = useProjectStore((s) => s.updateProjectStatus);
   const pushMessage = useMessageStore((s) => s.pushMessage);
   const currentUser = useUserStore((s) => s.currentUser);
 
-  const [budget, setBudget] = useState(project?.budget);
-  const [startDate, setStartDate] = useState(
-    processes[0]?.plannedStart || formatDate(new Date())
-  );
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [budget, setBudget] = useState<ProjectBudgetType | undefined>();
+  const [startDate, setStartDate] = useState(formatDate(new Date()));
   const [saved, setSaved] = useState(false);
 
+  const financeOverview: FinanceOverview | undefined = projectId ? financeOverviews[projectId] : undefined;
+
   useEffect(() => {
-    if (!project?.budget || project.budget.estimatedBudget === 0) {
-      const autoBudget = calculateBudgetByLevel(project?.heritageLevel || "municipal");
-      setBudget(autoBudget);
-    }
-  }, [project]);
+    if (!projectId) return;
+    const load = async () => {
+      setLoading(true);
+      const [projData] = await Promise.all([
+        fetchProject(projectId),
+        fetchProcesses(projectId),
+        fetchFinanceOverview(projectId).catch(() => undefined),
+      ]);
+      if (projData?.budget && projData.budget.estimatedBudget > 0) {
+        setBudget(projData.budget);
+      } else {
+        const autoBudget = calculateBudgetByLevel(projData?.heritageLevel || "municipal");
+        setBudget(autoBudget);
+      }
+      const procs = processes;
+      if (procs.length > 0) {
+        setStartDate(procs[0].plannedStart);
+      }
+      setLoading(false);
+    };
+    load();
+  }, [projectId, fetchProject, fetchProcesses, fetchFinanceOverview]);
 
   const handleAutoGenerate = () => {
     if (!project) return;
@@ -58,23 +83,28 @@ export default function ProjectBudget() {
     setBudget(autoBudget);
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (!project || !budget) return;
-    updateProjectBudget(project.id, budget);
-    if (project.status === "applying") {
-      updateProjectStatus(project.id, "designing");
+    setSaving(true);
+    try {
+      await updateProjectBudget(project.id, budget);
+      if (project.status === "applying") {
+        await updateProjectStatus(project.id, "designing");
+      }
+      if (currentUser) {
+        pushMessage({
+          toUserId: currentUser.id,
+          type: "system",
+          title: `预算已确认：${project.name}`,
+          content: `项目预算已确认，预估总投资 ${formatCurrency(budget.estimatedBudget)}，工期 ${budget.estimatedDays} 天。`,
+          relatedId: { type: "project", id: project.id },
+        });
+      }
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2000);
+    } finally {
+      setSaving(false);
     }
-    if (currentUser) {
-      pushMessage({
-        toUserId: currentUser.id,
-        type: "system",
-        title: `预算已确认：${project.name}`,
-        content: `项目预算已确认，预估总投资 ${formatCurrency(budget.estimatedBudget)}，工期 ${budget.estimatedDays} 天。`,
-        relatedId: { type: "project", id: project.id },
-      });
-    }
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
   };
 
   const pieOption = useMemo(() => {
@@ -230,6 +260,15 @@ export default function ProjectBudget() {
     };
   }, [ganttData]);
 
+  if (loading) {
+    return (
+      <div className="p-8 flex flex-col items-center justify-center text-heritage-500 min-h-[60vh]">
+        <Loader2 className="w-10 h-10 mx-auto mb-3 animate-spin text-gold-500" />
+        <p>加载中...</p>
+      </div>
+    );
+  }
+
   if (!project) {
     return (
       <div className="p-8 text-center text-heritage-500">
@@ -258,23 +297,28 @@ export default function ProjectBudget() {
           <button
             onClick={handleAutoGenerate}
             className="btn-secondary flex items-center gap-2"
+            disabled={saving}
           >
             <RefreshCw className="w-4 h-4" />
             自动生成预算
           </button>
           <button
             onClick={handleSave}
+            disabled={saving}
             className={cn(
               "btn-primary flex items-center gap-2",
-              saved && "bg-seal-green"
+              saved && "bg-seal-green",
+              saving && "opacity-70 cursor-not-allowed"
             )}
           >
-            {saved ? (
+            {saving ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : saved ? (
               <CheckCircle2 className="w-4 h-4" />
             ) : (
               <Save className="w-4 h-4" />
             )}
-            {saved ? "已保存" : "保存并确认"}
+            {saving ? "保存中..." : saved ? "已保存" : "保存并确认"}
           </button>
         </div>
       </div>

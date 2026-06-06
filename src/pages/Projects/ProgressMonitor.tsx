@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import ReactECharts from "echarts-for-react";
 import * as echarts from "echarts";
@@ -38,6 +38,9 @@ export default function ProgressMonitor() {
   const processes = useProjectStore((s) =>
     s.getProcessesByProjectId(projectId || "")
   );
+  const fetchProgressOverview = useProjectStore((s) => s.fetchProgressOverview);
+  const fetchProcesses = useProjectStore((s) => s.fetchProcesses);
+  const pushWarning = useProjectStore((s) => s.pushWarning);
   const pushMessage = useMessageStore((s) => s.pushMessage);
   const currentUser = useUserStore((s) => s.currentUser);
   const getUserById = useUserStore((s) => s.getUserById);
@@ -50,6 +53,20 @@ export default function ProgressMonitor() {
   const [selectedProcessId, setSelectedProcessId] = useState<string>(
     processes[0]?.id || ""
   );
+
+  useEffect(() => {
+    if (!projectId) return;
+    (async () => {
+      await fetchProgressOverview(projectId);
+      await fetchProcesses(projectId);
+    })();
+  }, [projectId, fetchProgressOverview, fetchProcesses]);
+
+  useEffect(() => {
+    if (processes.length > 0 && !selectedProcessId) {
+      setSelectedProcessId(processes[0].id);
+    }
+  }, [processes, selectedProcessId]);
 
   const overallStats = useMemo(() => {
     if (processes.length === 0) {
@@ -273,23 +290,40 @@ export default function ProgressMonitor() {
     };
   }, [overallStats]);
 
-  const handlePushWarning = (process: WorkProcess) => {
-    if (!currentUser || !project) return;
+  const handlePushWarning = async (process: WorkProcess) => {
+    if (!currentUser || !project || !projectId) return;
     const deviation = calculateProgressDeviation(
       process.plannedProgress,
       process.progress
     );
+    const message = `${project.name} 的工序《${process.name}》当前进度 ${process.progress}%，计划进度 ${process.plannedProgress}%，偏差 ${deviation}%，已超过预警阈值，请监理单位及时介入处理。`;
+    await pushWarning(projectId, {
+      processIds: [process.id],
+      message,
+    });
     pushMessage({
       toUserId: "u-004",
       type: "warning",
       title: `进度预警：${process.name}`,
-      content: `${project.name} 的工序《${process.name}》当前进度 ${process.progress}%，计划进度 ${process.plannedProgress}%，偏差 ${deviation}%，已超过预警阈值，请监理单位及时介入处理。`,
+      content: message,
       relatedId: { type: "process", id: process.id, projectId: project.id },
       urgent: true,
     });
   };
 
-  const handlePushAllWarnings = () => {
+  const handlePushAllWarnings = async () => {
+    if (!projectId) return;
+    const processIds = warningProcesses.map((p) => p.id);
+    const message = warningProcesses
+      .map((p) => {
+        const dev = calculateProgressDeviation(p.plannedProgress, p.progress);
+        return `《${p.name}》偏差 ${dev}%`;
+      })
+      .join("；");
+    await pushWarning(projectId, {
+      processIds,
+      message,
+    });
     warningProcesses.forEach((p) => handlePushWarning(p));
   };
 

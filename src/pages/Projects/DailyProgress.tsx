@@ -1,4 +1,4 @@
-import { useMemo, useState, useRef } from "react";
+import { useMemo, useState, useRef, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
@@ -53,6 +53,8 @@ export default function DailyProgress() {
   const processes = useProjectStore((s) =>
     s.getProcessesByProjectId(projectId || "")
   );
+  const fetchProject = useProjectStore((s) => s.fetchProject);
+  const fetchProcesses = useProjectStore((s) => s.fetchProcesses);
   const addDailyReport = useProjectStore((s) => s.addDailyReport);
   const pushMessage = useMessageStore((s) => s.pushMessage);
   const currentUser = useUserStore((s) => s.currentUser);
@@ -76,6 +78,20 @@ export default function DailyProgress() {
   const [previewPhoto, setPreviewPhoto] = useState<FileData | null>(null);
 
   const photoInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!projectId) return;
+    (async () => {
+      await fetchProject(projectId);
+      await fetchProcesses(projectId);
+    })();
+  }, [projectId, fetchProject, fetchProcesses]);
+
+  useEffect(() => {
+    if (activeProcesses.length > 0 && !selectedProcessId) {
+      setSelectedProcessId(activeProcesses[0].id);
+    }
+  }, [activeProcesses, selectedProcessId]);
 
   const selectedProcess = processes.find((p) => p.id === selectedProcessId);
 

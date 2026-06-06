@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { useProjectStore } from "../../store/project";
 import {
@@ -33,45 +33,46 @@ const LEVEL_FILTERS: Array<{ value: HeritageLevel | "all"; label: string }> = [
 
 export default function ProjectList() {
   const navigate = useNavigate();
-  const { projects, getProcessesByProjectId } = useProjectStore();
+  const { projects, fetchProjects, getProcessesByProjectId } = useProjectStore();
 
   const [keyword, setKeyword] = useState("");
   const [statusFilter, setStatusFilter] = useState<ProjectStatus | "all">("all");
   const [levelFilter, setLevelFilter] = useState<HeritageLevel | "all">("all");
   const [sortBy, setSortBy] = useState<"createdAt" | "budget" | "name">("createdAt");
+  const [loading, setLoading] = useState(true);
+  const [searchKeyword, setSearchKeyword] = useState("");
 
-  const filteredProjects = useMemo(() => {
-    let result = [...projects];
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearchKeyword(keyword);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [keyword]);
 
-    if (keyword.trim()) {
-      const kw = keyword.toLowerCase();
-      result = result.filter(
-        p =>
-          p.name.toLowerCase().includes(kw) ||
-          p.heritageName.toLowerCase().includes(kw) ||
-          p.heritageAddress.toLowerCase().includes(kw)
-      );
-    }
-
-    if (statusFilter !== "all") {
-      result = result.filter(p => p.status === statusFilter);
-    }
-
-    if (levelFilter !== "all") {
-      result = result.filter(p => p.heritageLevel === levelFilter);
-    }
-
-    result.sort((a, b) => {
-      if (sortBy === "name") {
-        return a.name.localeCompare(b.name, "zh-CN");
-      } else if (sortBy === "budget") {
-        return (b.budget?.estimatedBudget || 0) - (a.budget?.estimatedBudget || 0);
+  useEffect(() => {
+    let mounted = true;
+    const loadProjects = async () => {
+      setLoading(true);
+      try {
+        const params: { status?: string; level?: string; keyword?: string; sortBy?: string } = {};
+        if (statusFilter !== "all") params.status = statusFilter;
+        if (levelFilter !== "all") params.level = levelFilter;
+        if (searchKeyword.trim()) params.keyword = searchKeyword.trim();
+        if (sortBy) params.sortBy = sortBy;
+        await fetchProjects(params);
+      } catch (err) {
+        console.error("加载项目列表失败:", err);
+      } finally {
+        if (mounted) setLoading(false);
       }
-      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-    });
+    };
+    loadProjects();
+    return () => {
+      mounted = false;
+    };
+  }, [statusFilter, levelFilter, searchKeyword, sortBy, fetchProjects]);
 
-    return result;
-  }, [projects, keyword, statusFilter, levelFilter, sortBy]);
+  const filteredProjects = useMemo(() => projects, [projects]);
 
   const statusCounts = useMemo(() => {
     const counts: Record<string, number> = { all: projects.length };
@@ -176,7 +177,22 @@ export default function ProjectList() {
         </div>
       </div>
 
-      {filteredProjects.length === 0 ? (
+      {loading ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-5">
+          {Array.from({ length: 8 }).map((_, i) => (
+            <div key={i} className="card-heritage overflow-hidden">
+              <div className="aspect-[16/10] bg-heritage-100 animate-pulse" />
+              <div className="p-4 space-y-3">
+                <div className="h-5 bg-heritage-100 rounded animate-pulse w-3/4" />
+                <div className="h-4 bg-heritage-100 rounded animate-pulse w-1/2" />
+                <div className="h-4 bg-heritage-100 rounded animate-pulse w-2/3" />
+                <div className="h-4 bg-heritage-100 rounded animate-pulse w-full" />
+                <div className="h-3 bg-heritage-100 rounded animate-pulse w-1/3" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : filteredProjects.length === 0 ? (
         <div className="card-heritage p-16 text-center">
           <svg className="w-16 h-16 mx-auto text-heritage-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />

@@ -4,7 +4,6 @@ import { User, Lock, Eye, EyeOff, Landmark, Palette, Hammer, ShieldCheck, Wallet
 import { cn } from '@/lib/utils';
 import { useUserStore } from '../../store/user';
 import type { UserRole } from '../../types';
-import { userRoleLabel } from '../../utils';
 
 interface RoleItem {
   key: UserRole;
@@ -33,12 +32,21 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [remember, setRemember] = useState(true);
+  const [loading, setLoading] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    login(selectedRole);
-    const from = (location.state as { from?: Location })?.from?.pathname || '/dashboard';
-    navigate(from, { replace: true });
+    setLoading(true);
+    try {
+      await login(selectedRole);
+      const from = (location.state as { from?: Location })?.from?.pathname || '/dashboard';
+      navigate(from, { replace: true });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '登录失败，请重试';
+      alert(msg);
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -231,9 +239,20 @@ export default function Login() {
 
               <button
                 type="submit"
-                className="btn-primary w-full py-2.5 font-song tracking-[0.3em] text-base"
+                disabled={loading}
+                className="btn-primary w-full py-2.5 font-song tracking-[0.3em] text-base disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                登 录
+                {loading ? (
+                  <span className="flex items-center justify-center gap-2">
+                    <svg className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                    </svg>
+                    登录中...
+                  </span>
+                ) : (
+                  '登 录'
+                )}
               </button>
             </form>
 

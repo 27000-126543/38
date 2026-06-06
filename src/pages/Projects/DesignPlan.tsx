@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
@@ -19,6 +19,7 @@ import {
   User,
   Edit3,
   AlertCircle,
+  Loader2,
 } from "lucide-react";
 import { useProjectStore } from "../../store/project";
 import { useMessageStore } from "../../store/message";
@@ -40,6 +41,8 @@ export default function DesignPlan() {
   const designPlans = useProjectStore((s) =>
     s.getDesignPlansByProjectId(projectId || "")
   );
+  const fetchProject = useProjectStore((s) => s.fetchProject);
+  const fetchDesignPlans = useProjectStore((s) => s.fetchDesignPlans);
   const addDesignPlan = useProjectStore((s) => s.addDesignPlan);
   const approveDesignPlan = useProjectStore((s) => s.approveDesignPlan);
   const pushMessage = useMessageStore((s) => s.pushMessage);
@@ -47,15 +50,35 @@ export default function DesignPlan() {
   const currentUser = useUserStore((s) => s.currentUser);
   const getUserById = useUserStore((s) => s.getUserById);
 
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [approving, setApproving] = useState<string | null>(null);
   const [showNewForm, setShowNewForm] = useState(false);
   const [planName, setPlanName] = useState("");
   const [description, setDescription] = useState("");
   const [document, setDocument] = useState<FileData | undefined>();
   const [drawings, setDrawings] = useState<FileData[]>([]);
   const [structuralChanges, setStructuralChanges] = useState(false);
-  const [selectedPlan, setSelectedPlan] = useState<DesignPlanType | null>(
-    designPlans[0] || null
-  );
+  const [selectedPlan, setSelectedPlan] = useState<DesignPlanType | null>(null);
+
+  useEffect(() => {
+    if (!projectId) return;
+    const load = async () => {
+      setLoading(true);
+      await Promise.all([
+        fetchProject(projectId),
+        fetchDesignPlans(projectId),
+      ]);
+      setLoading(false);
+    };
+    load();
+  }, [projectId, fetchProject, fetchDesignPlans]);
+
+  useEffect(() => {
+    if (designPlans.length > 0 && !selectedPlan) {
+      setSelectedPlan(designPlans[0]);
+    }
+  }, [designPlans, selectedPlan]);
 
   const docInputRef = useRef<HTMLInputElement>(null);
   const dwgInputRef = useRef<HTMLInputElement>(null);
@@ -93,56 +116,75 @@ export default function DesignPlan() {
     setShowNewForm(false);
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!project || !planName.trim()) return;
-    const conflicts = detectDesignConflicts(structuralChanges, project.heritageLevel);
-    addDesignPlan(project.id, {
-      version: designPlans.length + 1,
-      name: planName,
-      document,
-      drawings,
-      structuralChanges,
-      conflictDetected: conflicts.length > 0,
-      conflictPoints: conflicts,
-      description,
-    });
-    if (conflicts.length > 0 && currentUser) {
-      pushMessage({
-        toUserId: currentUser.id,
-        type: "design",
-        title: `设计方案检测提示：${planName}`,
-        content: `方案检测到 ${conflicts.length} 个冲突点，请查看详情并补充相关审批材料。`,
-        relatedId: { type: "project", id: project.id },
+    setSubmitting(true);
+    try {
+      const conflicts = detectDesignConflicts(structuralChanges, project.heritageLevel);
+      await addDesignPlan(project.id, {
+        version: designPlans.length + 1,
+        name: planName,
+        document,
+        drawings,
+        structuralChanges,
+        conflictDetected: conflicts.length > 0,
+        conflictPoints: conflicts,
+        description,
       });
-      addApproval({
-        type: "design",
-        title: `设计方案审批：${planName}`,
-        targetId: generateId("d"),
-        projectId: project.id,
-        projectName: project.name,
-        applicant: currentUser.name,
-        submittedAt: new Date().toISOString(),
-        deadline: new Date(Date.now() + 3 * 86400000).toISOString(),
-        approverId: "u-001",
-      });
+      if (conflicts.length > 0 && currentUser) {
+        pushMessage({
+          toUserId: currentUser.id,
+          type: "design",
+          title: `设计方案检测提示：${planName}`,
+          content: `方案检测到 ${conflicts.length} 个冲突点，请查看详情并补充相关审批材料。`,
+          relatedId: { type: "project", id: project.id },
+        });
+        addApproval({
+          type: "design",
+          title: `设计方案审批：${planName}`,
+          targetId: generateId("d"),
+          projectId: project.id,
+          projectName: project.name,
+          applicant: currentUser.name,
+          submittedAt: new Date().toISOString(),
+          deadline: new Date(Date.now() + 3 * 86400000).toISOString(),
+          approverId: "u-001",
+        });
+      }
+      resetForm();
+    } finally {
+      setSubmitting(false);
     }
-    resetForm();
   };
 
-  const handleApprove = (plan: DesignPlanType) => {
+  const handleApprove = async (plan: DesignPlanType) => {
     if (!currentUser) return;
-    approveDesignPlan(plan.id, currentUser.id);
-    if (project) {
-      pushMessage({
-        toUserId: currentUser.id,
-        type: "approval",
-        title: `方案已批准：${plan.name}`,
-        content: `设计方案《${plan.name}》已通过审批。`,
-        relatedId: { type: "project", id: project.id },
-      });
+    setApproving(plan.id);
+    try {
+      await approveDesignPlan(plan.id, currentUser.id);
+      if (project) {
+        pushMessage({
+          toUserId: currentUser.id,
+          type: "approval",
+          title: `方案已批准：${plan.name}`,
+          content: `设计方案《${plan.name}》已通过审批。`,
+          relatedId: { type: "project", id: project.id },
+        });
+      }
+      setSelectedPlan({ ...plan, approved: true, approvedBy: currentUser.id });
+    } finally {
+      setApproving(null);
     }
-    setSelectedPlan({ ...plan, approved: true, approvedBy: currentUser.id });
   };
+
+  if (loading) {
+    return (
+      <div className="p-8 flex flex-col items-center justify-center text-heritage-500 min-h-[60vh]">
+        <Loader2 className="w-10 h-10 mx-auto mb-3 animate-spin text-gold-500" />
+        <p>加载中...</p>
+      </div>
+    );
+  }
 
   if (!project) {
     return (
@@ -360,19 +402,23 @@ export default function DesignPlan() {
           </div>
 
           <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-gold-200/50">
-            <button onClick={resetForm} className="btn-secondary">
+            <button onClick={resetForm} className="btn-secondary" disabled={submitting}>
               取消
             </button>
             <button
               onClick={handleSubmit}
-              disabled={!planName.trim()}
+              disabled={!planName.trim() || submitting}
               className={cn(
                 "btn-primary flex items-center gap-2",
-                !planName.trim() && "opacity-50 cursor-not-allowed"
+                (!planName.trim() || submitting) && "opacity-50 cursor-not-allowed"
               )}
             >
-              <Save className="w-4 h-4" />
-              提交方案
+              {submitting ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Save className="w-4 h-4" />
+              )}
+              {submitting ? "提交中..." : "提交方案"}
             </button>
           </div>
         </div>
@@ -460,10 +506,18 @@ export default function DesignPlan() {
                   {!selectedPlan.approved && currentUser?.role === "cultural" && (
                     <button
                       onClick={() => handleApprove(selectedPlan)}
-                      className="btn-success flex items-center gap-2"
+                      disabled={approving === selectedPlan.id}
+                      className={cn(
+                        "btn-success flex items-center gap-2",
+                        approving === selectedPlan.id && "opacity-70 cursor-not-allowed"
+                      )}
                     >
-                      <CheckCircle2 className="w-4 h-4" />
-                      通过审批
+                      {approving === selectedPlan.id ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4" />
+                      )}
+                      {approving === selectedPlan.id ? "审批中..." : "通过审批"}
                     </button>
                   )}
                 </div>

@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import ReactECharts from "echarts-for-react";
 import {
@@ -59,12 +59,36 @@ export default function PaymentManagement() {
   const payments = useProjectStore((s) =>
     s.getPaymentsByProjectId(projectId || "")
   );
+  const fetchProject = useProjectStore((s) => s.fetchProject);
+  const fetchProcesses = useProjectStore((s) => s.fetchProcesses);
+  const fetchPayments = useProjectStore((s) => s.fetchPayments);
+  const fetchFinanceOverview = useProjectStore((s) => s.fetchFinanceOverview);
   const createPaymentNode = useProjectStore((s) => s.createPaymentNode);
   const confirmPayment = useProjectStore((s) => s.confirmPayment);
   const markPaymentPaid = useProjectStore((s) => s.markPaymentPaid);
   const pushMessage = useMessageStore((s) => s.pushMessage);
   const addApproval = useMessageStore((s) => s.addApproval);
   const currentUser = useUserStore((s) => s.currentUser);
+
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const load = async () => {
+      if (!projectId) return;
+      setLoading(true);
+      try {
+        await Promise.all([
+          fetchProject(projectId),
+          fetchPayments(projectId),
+          fetchFinanceOverview(projectId),
+          fetchProcesses(projectId),
+        ]);
+      } finally {
+        setLoading(false);
+      }
+    };
+    load();
+  }, [projectId, fetchProject, fetchPayments, fetchFinanceOverview, fetchProcesses]);
 
   const [selectedPaymentId, setSelectedPaymentId] = useState<string | null>(
     payments.find((p) => p.status === "pending")?.id ||
@@ -231,14 +255,15 @@ export default function PaymentManagement() {
     };
   }, [payments]);
 
-  const handleGeneratePayment = (process: WorkProcess) => {
+  const handleGeneratePayment = async (process: WorkProcess) => {
     if (!project) return;
-    createPaymentNode(
+    await createPaymentNode(
       project.id,
       process.id,
       process.name,
       process.paymentAmount || 0
     );
+    await fetchPayments(projectId || "");
     if (currentUser) {
       pushMessage({
         toUserId: project.participants.culturalUnitId || currentUser.id,
@@ -267,9 +292,10 @@ export default function PaymentManagement() {
     }
   };
 
-  const handleConfirmPayment = (payment: PaymentNode) => {
+  const handleConfirmPayment = async (payment: PaymentNode) => {
     if (!currentUser) return;
-    confirmPayment(payment.id, currentUser.id);
+    await confirmPayment(payment.id, currentUser.id);
+    await fetchPayments(projectId || "");
     pushMessage({
       toUserId: project?.participants.financeId || currentUser.id,
       type: "payment",
@@ -285,38 +311,49 @@ export default function PaymentManagement() {
     });
   };
 
-  const handleMarkPaid = () => {
+  const handleMarkPaid = async () => {
     if (!selectedPaymentId || !currentUser) return;
     setSubmitting(true);
-    const voucher = voucherFiles[0]
-      ? uploadedToFileData(voucherFiles[0])
-      : undefined;
-    markPaymentPaid(selectedPaymentId, voucher);
-    const payment = payments.find((p) => p.id === selectedPaymentId);
-    if (payment) {
-      pushMessage({
-        toUserId: project?.participants.constructionTeamId || currentUser.id,
-        type: "payment",
-        title: `工程款已支付：${payment.processName}`,
-        content: `工序「${payment.processName}」工程款 ${formatCurrency(
-          payment.amount
-        )} 已支付，请查收。`,
-        relatedId: {
+    try {
+      const voucher = voucherFiles[0]
+        ? uploadedToFileData(voucherFiles[0])
+        : undefined;
+      await markPaymentPaid(selectedPaymentId, voucher);
+      await fetchPayments(projectId || "");
+      const payment = payments.find((p) => p.id === selectedPaymentId);
+      if (payment) {
+        pushMessage({
+          toUserId: project?.participants.constructionTeamId || currentUser.id,
           type: "payment",
-          id: payment.id,
-          projectId: payment.projectId,
-        },
-        voucher,
-      });
-    }
-    setTimeout(() => {
-      setSubmitting(false);
+          title: `工程款已支付：${payment.processName}`,
+          content: `工序「${payment.processName}」工程款 ${formatCurrency(
+            payment.amount
+          )} 已支付，请查收。`,
+          relatedId: {
+            type: "payment",
+            id: payment.id,
+            projectId: payment.projectId,
+          },
+          voucher,
+        });
+      }
       setVoucherFiles([]);
       setShowVoucherModal(false);
-    }, 600);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const selectedPayment = payments.find((p) => p.id === selectedPaymentId);
+
+  if (loading) {
+    return (
+      <div className="p-8 text-center text-heritage-500">
+        <div className="w-12 h-12 mx-auto mb-3 border-4 border-gold-300 border-t-gold-600 rounded-full animate-spin" />
+        <p>加载中...</p>
+      </div>
+    );
+  }
 
   if (!project) {
     return (

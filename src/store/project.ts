@@ -13,14 +13,7 @@ import type {
   ProjectBudget,
   RectificationNotice,
 } from "../types";
-import {
-  mockProjects,
-  mockDesignPlans,
-  mockWorkProcesses,
-  mockMaterialChanges,
-  mockPaymentNodes,
-} from "../mock/data";
-import { generateId } from "../utils";
+import { api, type FinanceOverview, type ProgressOverview } from "../services/api";
 
 interface ProjectState {
   projects: Project[];
@@ -28,6 +21,8 @@ interface ProjectState {
   workProcesses: WorkProcess[];
   materialChanges: MaterialChange[];
   paymentNodes: PaymentNode[];
+  financeOverviews: Record<string, FinanceOverview>;
+  progressOverviews: Record<string, ProgressOverview>;
 
   getProjectById: (id: string) => Project | undefined;
   getDesignPlansByProjectId: (projectId: string) => DesignPlan[];
@@ -35,29 +30,38 @@ interface ProjectState {
   getMaterialChangesByProjectId: (projectId: string) => MaterialChange[];
   getPaymentsByProjectId: (projectId: string) => PaymentNode[];
 
+  fetchProjects: (params?: { status?: string; level?: string; keyword?: string; sortBy?: string }) => Promise<Project[]>;
+  fetchProject: (id: string) => Promise<Project | undefined>;
+  fetchProcesses: (projectId: string) => Promise<WorkProcess[]>;
+  fetchDesignPlans: (projectId: string) => Promise<DesignPlan[]>;
+  fetchMaterialChanges: (projectId: string) => Promise<MaterialChange[]>;
+  fetchPayments: (projectId: string) => Promise<PaymentNode[]>;
+  fetchFinanceOverview: (projectId: string) => Promise<FinanceOverview | undefined>;
+  fetchProgressOverview: (projectId: string) => Promise<ProgressOverview | undefined>;
+
   createProject: (
     data: Pick<
       Project,
       "name" | "heritageName" | "heritageLevel" | "heritageAddress"
     > &
       Partial<Pick<Project, "heritageAge" | "heritageType" | "coverImage">>
-  ) => Project;
-  submitApplyData: (projectId: string, applyData: ProjectApplyData) => void;
-  updateProjectBudget: (projectId: string, budget: ProjectBudget) => void;
-  updateProjectStatus: (projectId: string, status: Project["status"]) => void;
+  ) => Promise<Project>;
+  submitApplyData: (projectId: string, applyData: ProjectApplyData) => Promise<void>;
+  updateProjectBudget: (projectId: string, budget: ProjectBudget) => Promise<void>;
+  updateProjectStatus: (projectId: string, status: Project["status"]) => Promise<void>;
 
   addDesignPlan: (
     projectId: string,
     data: Omit<DesignPlan, "id" | "projectId" | "submittedAt" | "approved">
-  ) => void;
-  approveDesignPlan: (planId: string, approverId: string) => void;
+  ) => Promise<void>;
+  approveDesignPlan: (planId: string, approverId: string) => Promise<void>;
 
   addDailyReport: (
     processId: string,
     report: Omit<DailyReport, "id" | "processId" | "createdAt">
-  ) => void;
-  startProcess: (processId: string) => void;
-  completeProcess: (processId: string) => void;
+  ) => Promise<void>;
+  startProcess: (processId: string) => Promise<void>;
+  completeProcess: (processId: string) => Promise<void>;
 
   submitAcceptance: (
     processId: string,
@@ -68,48 +72,58 @@ interface ProjectState {
       result: AcceptanceRecord["result"];
       rectificationNotice?: RectificationNotice;
     }
-  ) => void;
+  ) => Promise<void>;
   rectifyProcess: (
-    processId: string,
+    rectificationId: string,
     planFile?: FileData,
     rectifiedAt?: string
-  ) => void;
+  ) => Promise<void>;
 
   submitMaterialChange: (
     data: Omit<
       MaterialChange,
       "id" | "priceDifference" | "differenceRate" | "requiresApproval" | "submittedAt" | "status"
     > & { priceDifference: number; differenceRate: number; requiresApproval: boolean }
-  ) => void;
+  ) => Promise<void>;
   reviewMaterialChange: (
     changeId: string,
     approved: boolean,
     reviewerId: string,
     rejectReason?: string
-  ) => void;
+  ) => Promise<void>;
 
   createPaymentNode: (
     projectId: string,
     processId: string,
     processName: string,
     amount: number
-  ) => void;
-  confirmPayment: (paymentId: string, confirmerId: string) => void;
-  markPaymentPaid: (paymentId: string, voucher?: FileData) => void;
+  ) => Promise<void>;
+  confirmPayment: (paymentId: string, confirmerId: string) => Promise<void>;
+  markPaymentPaid: (paymentId: string, voucher?: FileData) => Promise<void>;
 
   updateBudgetUsed: (projectId: string, amount: number) => void;
+
+  pushWarning: (
+    projectId: string,
+    data: { processIds?: string[]; message?: string }
+  ) => Promise<void>;
 }
 
 export const useProjectStore = create<ProjectState>()(
   persist(
     (set, get) => ({
-      projects: mockProjects,
-      designPlans: mockDesignPlans,
-      workProcesses: mockWorkProcesses,
-      materialChanges: mockMaterialChanges,
-      paymentNodes: mockPaymentNodes,
+      projects: [],
+      designPlans: [],
+      workProcesses: [],
+      materialChanges: [],
+      paymentNodes: [],
+      financeOverviews: {},
+      progressOverviews: {},
 
-      getProjectById: (id) => get().projects.find((p) => p.id === id),
+      getProjectById: (id) => {
+        const found = get().projects.find((p) => p.id === id);
+        return found;
+      },
       getDesignPlansByProjectId: (projectId) =>
         get().designPlans.filter((d) => d.projectId === projectId),
       getProcessesByProjectId: (projectId) =>
@@ -121,173 +135,228 @@ export const useProjectStore = create<ProjectState>()(
       getPaymentsByProjectId: (projectId) =>
         get().paymentNodes.filter((p) => p.projectId === projectId),
 
-      createProject: (data) => {
-        const now = new Date().toISOString();
-        const newProject: Project = {
-          id: generateId("p"),
-          status: "draft",
-          createdAt: now,
-          budget: { estimatedBudget: 0, estimatedDays: 0, budgetUsed: 0 },
-          participants: { culturalUnitId: "u-001" },
-          timeline: [
-            { phase: "立项申请", status: "active", time: now.split("T")[0] },
-            { phase: "方案设计", status: "pending" },
-            { phase: "施工阶段", status: "pending" },
-            { phase: "竣工验收", status: "pending" },
-            { phase: "结算归档", status: "pending" },
-          ],
-          ...data,
-        };
-        set((s) => ({ projects: [...s.projects, newProject] }));
-        return newProject;
+      fetchProjects: async (params) => {
+        const projects = await api.projects.list(params);
+        set({ projects });
+        return projects;
       },
 
-      submitApplyData: (projectId, applyData) =>
-        set((s) => ({
-          projects: s.projects.map((p) =>
-            p.id === projectId
-              ? { ...p, applyData, status: "applying" }
-              : p
-          ),
-        })),
+      fetchProject: async (id) => {
+        try {
+          const project = await api.projects.get(id);
+          set((s) => ({
+            projects: s.projects.some((p) => p.id === id)
+              ? s.projects.map((p) => (p.id === id ? project : p))
+              : [...s.projects, project],
+          }));
+          return project;
+        } catch {
+          return undefined;
+        }
+      },
 
-      updateProjectBudget: (projectId, budget) =>
+      fetchProcesses: async (projectId) => {
+        const processes = await api.processes.list(projectId);
         set((s) => ({
-          projects: s.projects.map((p) =>
-            p.id === projectId ? { ...p, budget } : p
-          ),
-        })),
+          workProcesses: [
+            ...s.workProcesses.filter((w) => w.projectId !== projectId),
+            ...processes,
+          ],
+        }));
+        return processes;
+      },
 
-      updateProjectStatus: (projectId, status) =>
+      fetchDesignPlans: async (projectId) => {
+        const plans = await api.design.list(projectId);
         set((s) => ({
-          projects: s.projects.map((p) => {
-            if (p.id !== projectId) return p;
-            const statusPhaseMap: Record<string, string> = {
-              applying: "立项申请",
-              designing: "方案设计",
-              constructing: "施工阶段",
-              accepting: "竣工验收",
-              completed: "结算归档",
-            };
-            const phaseName = statusPhaseMap[status];
-            const newTimeline = p.timeline?.map((t) => {
-              if (t.phase === phaseName) {
-                return { ...t, status: "active" as const, time: new Date().toISOString().split("T")[0] };
-              }
-              const ordered = ["立项申请", "方案设计", "施工阶段", "竣工验收", "结算归档"];
-              const phaseIdx = ordered.indexOf(phaseName);
-              const curIdx = ordered.indexOf(t.phase);
-              if (curIdx < phaseIdx) return { ...t, status: "done" as const };
-              return t;
-            });
-            return { ...p, status, timeline: newTimeline };
-          }),
-        })),
+          designPlans: [
+            ...s.designPlans.filter((d) => d.projectId !== projectId),
+            ...plans,
+          ],
+        }));
+        return plans;
+      },
 
-      addDesignPlan: (projectId, data) => {
-        const plan: DesignPlan = {
-          id: generateId("d"),
-          projectId,
-          submittedAt: new Date().toISOString(),
-          approved: false,
-          ...data,
-        };
+      fetchMaterialChanges: async (projectId) => {
+        const changes = await api.material.list(projectId);
+        set((s) => ({
+          materialChanges: [
+            ...s.materialChanges.filter((m) => m.projectId !== projectId),
+            ...changes,
+          ],
+        }));
+        return changes;
+      },
+
+      fetchPayments: async (projectId) => {
+        const payments = await api.payment.list(projectId);
+        set((s) => ({
+          paymentNodes: [
+            ...s.paymentNodes.filter((p) => p.projectId !== projectId),
+            ...payments,
+          ],
+        }));
+        return payments;
+      },
+
+      fetchFinanceOverview: async (projectId) => {
+        try {
+          const overview = await api.payment.financeOverview(projectId);
+          set((s) => ({
+            financeOverviews: { ...s.financeOverviews, [projectId]: overview },
+          }));
+          return overview;
+        } catch {
+          return undefined;
+        }
+      },
+
+      fetchProgressOverview: async (projectId) => {
+        try {
+          const overview = await api.progress.overview(projectId);
+          set((s) => ({
+            progressOverviews: { ...s.progressOverviews, [projectId]: overview },
+          }));
+          return overview;
+        } catch {
+          return undefined;
+        }
+      },
+
+      createProject: async (data) => {
+        const project = await api.projects.create(data);
+        set((s) => ({ projects: [...s.projects, project] }));
+        return project;
+      },
+
+      submitApplyData: async (projectId, applyData) => {
+        const updated = await api.projects.apply(projectId, {
+          apply_reason: applyData.reason,
+          survey_report_json: applyData.surveyReport,
+          reason: applyData.reason,
+          ...applyData,
+        });
+        set((s) => ({
+          projects: s.projects.map((p) => (p.id === projectId ? updated : p)),
+        }));
+      },
+
+      updateProjectBudget: async (projectId, budget) => {
+        const updated = await api.projects.saveBudget(projectId, {
+          estimated_budget: budget.estimatedBudget,
+          estimated_days: budget.estimatedDays,
+          budget_breakdown_json: budget.breakdown,
+        });
+        set((s) => ({
+          projects: s.projects.map((p) => (p.id === projectId ? updated : p)),
+        }));
+      },
+
+      updateProjectStatus: async (projectId, status) => {
+        const updated = await api.projects.updateStatus(projectId, status);
+        set((s) => ({
+          projects: s.projects.map((p) => (p.id === projectId ? updated : p)),
+        }));
+      },
+
+      addDesignPlan: async (projectId, data) => {
+        const plan = await api.design.create(projectId, data);
         set((s) => ({ designPlans: [...s.designPlans, plan] }));
       },
 
-      approveDesignPlan: (planId, approverId) =>
+      approveDesignPlan: async (planId) => {
+        const result = await api.design.approve(planId);
         set((s) => ({
           designPlans: s.designPlans.map((d) =>
-            d.id === planId ? { ...d, approved: true, approvedBy: approverId } : d
+            d.id === planId
+              ? { ...d, approved: result.approved, approvedAt: result.approvedAt }
+              : d
           ),
-        })),
+        }));
+      },
 
-      addDailyReport: (processId, report) => {
-        const newReport: DailyReport = {
-          id: generateId("dr"),
-          processId,
-          createdAt: new Date().toISOString(),
-          ...report,
-        };
+      addDailyReport: async (processId, report) => {
+        const result = await api.daily.create(processId, report);
         set((s) => ({
           workProcesses: s.workProcesses.map((w) => {
             if (w.id !== processId) return w;
-            const newProgress = Math.min(100, w.progress + report.progress);
+            const newReports = [result, ...(w.dailyReports || [])];
             return {
               ...w,
-              progress: newProgress,
-              actualStart: w.actualStart || new Date().toISOString().split("T")[0],
-              dailyReports: [...w.dailyReports, newReport],
-              status: newProgress >= 100 ? "completed" : "in-progress",
-              actualEnd:
-                newProgress >= 100
-                  ? new Date().toISOString().split("T")[0]
-                  : w.actualEnd,
+              progress: result.cumulativeProgress ?? w.progress,
+              dailyReports: newReports,
             };
           }),
         }));
       },
 
-      startProcess: (processId) =>
+      startProcess: async (processId) => {
+        const updated = await api.processes.start(processId);
         set((s) => ({
           workProcesses: s.workProcesses.map((w) =>
-            w.id === processId
-              ? { ...w, status: "in-progress", actualStart: new Date().toISOString().split("T")[0] }
-              : w
+            w.id === processId ? { ...w, ...updated, dailyReports: w.dailyReports } : w
           ),
-        })),
+        }));
+      },
 
-      completeProcess: (processId) =>
-        set((s) => ({
-          workProcesses: s.workProcesses.map((w) =>
-            w.id === processId
-              ? {
-                  ...w,
-                  status: "completed",
-                  progress: 100,
-                  actualEnd: new Date().toISOString().split("T")[0],
-                }
-              : w
-          ),
-        })),
-
-      submitAcceptance: (processId, acceptance) => {
-        const project = get()
-          .getProcessesByProjectId("")
-          .find((w) => w.id === processId);
-        const record: AcceptanceRecord = {
-          id: generateId("acc"),
-          processId,
-          projectId: project?.projectId || "",
-          inspectedAt: new Date().toISOString(),
-          ...acceptance,
-        };
+      completeProcess: async (processId) => {
+        const result = await api.processes.complete(processId);
         set((s) => ({
           workProcesses: s.workProcesses.map((w) => {
-            if (w.id !== processId) return w;
-            const locked = acceptance.result === "unqualified";
-            return { ...w, acceptance: record, status: locked ? "locked" : w.status };
-          }),
-          projects: s.projects.map((p) => {
-            const hasProcess = s.workProcesses.some(
-              (w) => w.id === processId && w.projectId === p.id
-            );
-            if (!hasProcess) return p;
-            const allDone = s.workProcesses
-              .filter((w) => w.projectId === p.id)
-              .every((w) => w.id === processId ? acceptance.result === "qualified" : w.status === "completed");
-            if (allDone && p.status === "constructing") {
-              return { ...p, status: "accepting" };
+            if (w.id === processId) {
+              return { ...w, ...result, dailyReports: w.dailyReports };
             }
-            return p;
+            if (result.unlockedIds?.includes(w.id)) {
+              return { ...w, status: "pending" as const };
+            }
+            return w;
           }),
         }));
       },
 
-      rectifyProcess: (processId, planFile) =>
+      submitAcceptance: async (processId, acceptance) => {
+        const result = await api.acceptance.create(processId, acceptance);
+        set((s) => {
+          const process = s.workProcesses.find((w) => w.id === processId);
+          const projectId = process?.projectId;
+          const newWorkProcesses = s.workProcesses.map((w) => {
+            if (w.id !== processId) return w;
+            const locked = acceptance.result === "unqualified";
+            return {
+              ...w,
+              acceptance: result,
+              status: locked ? "locked" : w.status,
+            };
+          });
+          const newProjects = s.projects.map((p) => {
+            if (projectId && p.id !== projectId) return p;
+            if (result.updatedBudget) {
+              return { ...p, budget: result.updatedBudget };
+            }
+            return p;
+          });
+          const newPayments = result.paymentNode
+            ? [...s.paymentNodes, result.paymentNode]
+            : s.paymentNodes;
+          return {
+            workProcesses: newWorkProcesses,
+            projects: newProjects,
+            paymentNodes: newPayments,
+          };
+        });
+      },
+
+      rectifyProcess: async (rectificationId, planFile) => {
+        await api.acceptance.rectify(rectificationId, {
+          rectificationPlan: planFile,
+        });
         set((s) => ({
           workProcesses: s.workProcesses.map((w) => {
-            if (w.id !== processId || !w.acceptance?.rectificationNotice) return w;
+            if (
+              !w.acceptance?.rectificationNotice ||
+              w.acceptance.rectificationNotice.id !== rectificationId
+            )
+              return w;
             return {
               ...w,
               status: "in-progress",
@@ -303,63 +372,63 @@ export const useProjectStore = create<ProjectState>()(
               },
             };
           }),
-        })),
+        }));
+      },
 
-      submitMaterialChange: (data) => {
-        const change: MaterialChange = {
-          id: generateId("mc"),
-          submittedAt: new Date().toISOString(),
-          status: data.requiresApproval ? "pending" : "approved",
-          ...data,
-        };
+      submitMaterialChange: async (data) => {
+        const change = await api.material.create(data.projectId, {
+          originalMaterial: data.originalMaterial,
+          newMaterial: data.newMaterial,
+          originalPrice: data.originalPrice,
+          newPrice: data.newPrice,
+          quantity: data.quantity,
+          reason: data.reason,
+        });
         set((s) => ({ materialChanges: [...s.materialChanges, change] }));
       },
 
-      reviewMaterialChange: (changeId, approved, reviewerId, rejectReason) =>
+      reviewMaterialChange: async (changeId, approved, _reviewerId, rejectReason) => {
+        const updated = await api.material.review(changeId, {
+          approved,
+          rejectReason,
+        });
         set((s) => ({
           materialChanges: s.materialChanges.map((m) =>
-            m.id === changeId
-              ? {
-                  ...m,
-                  status: approved ? "approved" : "rejected",
-                  approvedBy: approved ? reviewerId : undefined,
-                  reviewedAt: new Date().toISOString(),
-                  rejectReason: !approved ? rejectReason : undefined,
-                }
-              : m
+            m.id === changeId ? updated : m
           ),
-        })),
-
-      createPaymentNode: (projectId, processId, processName, amount) => {
-        const payment: PaymentNode = {
-          id: generateId("pay"),
-          projectId,
-          processId,
-          processName,
-          amount,
-          status: "pending",
-          createdAt: new Date().toISOString(),
-        };
-        set((s) => ({ paymentNodes: [...s.paymentNodes, payment] }));
+        }));
       },
 
-      confirmPayment: (paymentId) =>
+      createPaymentNode: async (projectId) => {
+        await api.payment.generate(projectId);
+        const payments = await api.payment.list(projectId);
+        set((s) => ({
+          paymentNodes: [
+            ...s.paymentNodes.filter((p) => p.projectId !== projectId),
+            ...payments,
+          ],
+        }));
+      },
+
+      confirmPayment: async (paymentId) => {
+        const updated = await api.payment.confirm(paymentId);
         set((s) => ({
           paymentNodes: s.paymentNodes.map((p) =>
-            p.id === paymentId
-              ? { ...p, status: "confirmed", confirmedAt: new Date().toISOString() }
-              : p
+            p.id === paymentId ? updated : p
           ),
-        })),
+        }));
+      },
 
-      markPaymentPaid: (paymentId, voucher) =>
+      markPaymentPaid: async (paymentId, voucher) => {
+        const updated = await api.payment.markPaid(paymentId, {
+          voucher_file_id: voucher?.id,
+        });
         set((s) => {
           const payment = s.paymentNodes.find((p) => p.id === paymentId);
           if (!payment) return s;
-          const paidAt = new Date().toISOString();
           return {
             paymentNodes: s.paymentNodes.map((p) =>
-              p.id === paymentId ? { ...p, status: "paid", paidAt, voucher } : p
+              p.id === paymentId ? { ...updated, voucher } : p
             ),
             projects: s.projects.map((p) =>
               p.id === payment.projectId
@@ -373,7 +442,8 @@ export const useProjectStore = create<ProjectState>()(
                 : p
             ),
           };
-        }),
+        });
+      },
 
       updateBudgetUsed: (projectId, amount) =>
         set((s) => ({
@@ -389,9 +459,20 @@ export const useProjectStore = create<ProjectState>()(
               : p
           ),
         })),
+
+      pushWarning: async (projectId, data) => {
+        await api.progress.pushWarning(projectId, data);
+      },
     }),
     {
       name: "heritage-project-storage",
+      partialize: (state) => ({
+        projects: state.projects,
+        designPlans: state.designPlans,
+        workProcesses: state.workProcesses,
+        materialChanges: state.materialChanges,
+        paymentNodes: state.paymentNodes,
+      }),
     }
   )
 );

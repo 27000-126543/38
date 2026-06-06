@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import ReactECharts from "echarts-for-react";
 import {
@@ -46,6 +46,8 @@ export default function ConstructionPlan() {
   const processes = useProjectStore((s) =>
     s.getProcessesByProjectId(projectId || "")
   );
+  const fetchProject = useProjectStore((s) => s.fetchProject);
+  const fetchProcesses = useProjectStore((s) => s.fetchProcesses);
   const startProcess = useProjectStore((s) => s.startProcess);
   const completeProcess = useProjectStore((s) => s.completeProcess);
   const pushMessage = useMessageStore((s) => s.pushMessage);
@@ -54,6 +56,20 @@ export default function ConstructionPlan() {
   const [selectedProcess, setSelectedProcess] = useState<WorkProcess | null>(
     processes[0] || null
   );
+
+  useEffect(() => {
+    if (!projectId) return;
+    (async () => {
+      await fetchProject(projectId);
+      await fetchProcesses(projectId);
+    })();
+  }, [projectId, fetchProject, fetchProcesses]);
+
+  useEffect(() => {
+    if (processes.length > 0 && !selectedProcess) {
+      setSelectedProcess(processes[0]);
+    }
+  }, [processes, selectedProcess]);
 
   const ganttOption = useMemo(() => {
     if (processes.length === 0) return {};

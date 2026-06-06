@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef } from "react";
+import { useState, useMemo, useRef, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import {
   FileText,
@@ -14,6 +14,7 @@ import {
   Ruler,
   Wallet,
   Clock,
+  Loader2,
 } from "lucide-react";
 import { useProjectStore } from "../../store/project";
 import { useMessageStore } from "../../store/message";
@@ -32,20 +33,35 @@ export default function ProjectApply() {
   const { projectId } = useParams<{ projectId: string }>();
   const navigate = useNavigate();
   const project = useProjectStore((s) => s.getProjectById(projectId || ""));
+  const fetchProject = useProjectStore((s) => s.fetchProject);
   const submitApplyData = useProjectStore((s) => s.submitApplyData);
   const pushMessage = useMessageStore((s) => s.pushMessage);
   const currentUser = useUserStore((s) => s.currentUser);
 
-  const [reason, setReason] = useState(project?.applyData?.reason || "");
-  const [description, setDescription] = useState(project?.applyData?.description || "");
-  const [surveyReport, setSurveyReport] = useState<FileData | undefined>(
-    project?.applyData?.surveyReport
-  );
-  const [damagePhotos, setDamagePhotos] = useState<FileData[]>(
-    project?.applyData?.damagePhotos || []
-  );
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [reason, setReason] = useState("");
+  const [description, setDescription] = useState("");
+  const [surveyReport, setSurveyReport] = useState<FileData | undefined>();
+  const [damagePhotos, setDamagePhotos] = useState<FileData[]>([]);
   const [area, setArea] = useState<number>(300);
   const [errors, setErrors] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (!projectId) return;
+    const load = async () => {
+      setLoading(true);
+      const data = await fetchProject(projectId);
+      if (data?.applyData) {
+        setReason(data.applyData.reason || "");
+        setDescription(data.applyData.description || "");
+        setSurveyReport(data.applyData.surveyReport);
+        setDamagePhotos(data.applyData.damagePhotos || []);
+      }
+      setLoading(false);
+    };
+    load();
+  }, [projectId, fetchProject]);
 
   const surveyInputRef = useRef<HTMLInputElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
@@ -88,27 +104,41 @@ export default function ProjectApply() {
     return Object.keys(newErrors).length === 0;
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!project || !validate()) return;
-    const applyData: ProjectApplyData = {
-      reason,
-      description,
-      surveyReport,
-      damagePhotos,
-      submitAt: new Date().toISOString(),
-    };
-    submitApplyData(project.id, applyData);
-    if (currentUser) {
-      pushMessage({
-        toUserId: currentUser.id,
-        type: "approval",
-        title: `立项申请已提交：${project.name}`,
-        content: `您提交的修缮立项申请已进入审批流程，请等待文保单位审核。`,
-        relatedId: { type: "project", id: project.id },
-      });
+    setSubmitting(true);
+    try {
+      const applyData: ProjectApplyData = {
+        reason,
+        description,
+        surveyReport,
+        damagePhotos,
+        submitAt: new Date().toISOString(),
+      };
+      await submitApplyData(project.id, applyData);
+      if (currentUser) {
+        pushMessage({
+          toUserId: currentUser.id,
+          type: "approval",
+          title: `立项申请已提交：${project.name}`,
+          content: `您提交的修缮立项申请已进入审批流程，请等待文保单位审核。`,
+          relatedId: { type: "project", id: project.id },
+        });
+      }
+      navigate(`/projects/${project.id}`);
+    } finally {
+      setSubmitting(false);
     }
-    navigate(`/projects/${project.id}`);
   };
+
+  if (loading) {
+    return (
+      <div className="p-8 flex flex-col items-center justify-center text-heritage-500 min-h-[60vh]">
+        <Loader2 className="w-10 h-10 mx-auto mb-3 animate-spin text-gold-500" />
+        <p>加载中...</p>
+      </div>
+    );
+  }
 
   if (!project) {
     return (
@@ -347,12 +377,20 @@ export default function ProjectApply() {
           </div>
 
           <div className="flex justify-end gap-3">
-            <button onClick={() => navigate(-1)} className="btn-secondary">
+            <button onClick={() => navigate(-1)} className="btn-secondary" disabled={submitting}>
               取消
             </button>
-            <button onClick={handleSubmit} className="btn-primary flex items-center gap-2">
-              <Send className="w-4 h-4" />
-              提交申请
+            <button
+              onClick={handleSubmit}
+              disabled={submitting}
+              className={cn("btn-primary flex items-center gap-2", submitting && "opacity-70 cursor-not-allowed")}
+            >
+              {submitting ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Send className="w-4 h-4" />
+              )}
+              {submitting ? "提交中..." : "提交申请"}
             </button>
           </div>
         </div>

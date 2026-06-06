@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useUserStore } from "../../store/user";
 import { useMessageStore } from "../../store/message";
 import {
@@ -6,7 +6,6 @@ import {
   formatDateTime,
   isOverdue,
   getDaysFromNow,
-  messageTypeColor,
 } from "../../utils";
 import { cn } from "../../lib/utils";
 import type { ApprovalTask } from "../../types";
@@ -46,7 +45,7 @@ const TYPE_BADGE_COLOR: Record<string, string> = {
 
 export default function Approvals() {
   const { currentUser } = useUserStore();
-  const { getApprovalsByApprover, resolveApproval } = useMessageStore();
+  const { getApprovalsByApprover, resolveApproval, fetchApprovals, fetchApprovalStats } = useMessageStore();
 
   const [typeFilter, setTypeFilter] = useState<ApprovalType>("all");
   const [statusFilter, setStatusFilter] = useState<ApprovalFilter>("all");
@@ -54,12 +53,26 @@ export default function Approvals() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [approvalComment, setApprovalComment] = useState("");
   const [rejectComment, setRejectComment] = useState("");
+  const [loading, setLoading] = useState(true);
 
   const userId = currentUser?.id || "u-001";
   const allApprovals = useMemo(
     () => getApprovalsByApprover(userId),
     [getApprovalsByApprover, userId]
   );
+
+  useEffect(() => {
+    const load = async () => {
+      setLoading(true);
+      try {
+        await fetchApprovals(userId);
+        await fetchApprovalStats(userId);
+      } finally {
+        setLoading(false);
+      }
+    };
+    load();
+  }, [userId, fetchApprovals, fetchApprovalStats]);
 
   const filteredApprovals = useMemo(() => {
     return allApprovals.filter((a) => {
@@ -91,17 +104,30 @@ export default function Approvals() {
     setTimeout(() => setSelectedApproval(null), 300);
   };
 
-  const handleApprove = () => {
+  const handleApprove = async () => {
     if (!selectedApproval) return;
-    resolveApproval(selectedApproval.id, true);
+    await resolveApproval(selectedApproval.id, true);
+    await fetchApprovals(userId);
+    await fetchApprovalStats(userId);
     setDrawerOpen(false);
   };
 
-  const handleReject = () => {
+  const handleReject = async () => {
     if (!selectedApproval || !rejectComment.trim()) return;
-    resolveApproval(selectedApproval.id, false);
+    await resolveApproval(selectedApproval.id, false, rejectComment);
+    await fetchApprovals(userId);
+    await fetchApprovalStats(userId);
     setDrawerOpen(false);
   };
+
+  if (loading) {
+    return (
+      <div className="p-8 text-center text-heritage-500">
+        <div className="w-12 h-12 mx-auto mb-3 border-4 border-gold-300 border-t-gold-600 rounded-full animate-spin" />
+        <p>加载中...</p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">

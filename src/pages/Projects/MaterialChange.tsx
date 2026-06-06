@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
@@ -69,12 +69,30 @@ export default function MaterialChange() {
   const materialChanges = useProjectStore((s) =>
     s.getMaterialChangesByProjectId(projectId || "")
   );
+  const fetchProject = useProjectStore((s) => s.fetchProject);
+  const fetchMaterialChanges = useProjectStore((s) => s.fetchMaterialChanges);
   const submitMaterialChange = useProjectStore((s) => s.submitMaterialChange);
   const reviewMaterialChange = useProjectStore((s) => s.reviewMaterialChange);
   const pushMessage = useMessageStore((s) => s.pushMessage);
   const addApproval = useMessageStore((s) => s.addApproval);
   const currentUser = useUserStore((s) => s.currentUser);
   const getUserById = useUserStore((s) => s.getUserById);
+
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const load = async () => {
+      if (!projectId) return;
+      setLoading(true);
+      try {
+        await fetchProject(projectId);
+        await fetchMaterialChanges(projectId);
+      } finally {
+        setLoading(false);
+      }
+    };
+    load();
+  }, [projectId, fetchProject, fetchMaterialChanges]);
 
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [tableFiles, setTableFiles] = useState<UploadedFile[]>([]);
@@ -106,77 +124,85 @@ export default function MaterialChange() {
     setForm((prev) => ({ ...prev, [field]: value }));
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!project || !currentUser) return;
     if (!form.originalMaterial || !form.newMaterial || !diffCalc.valid) return;
 
     setSubmitting(true);
 
-    const comparisonTable = tableFiles[0]
-      ? uploadedToFileData(tableFiles[0])
-      : undefined;
+    try {
+      const comparisonTable = tableFiles[0]
+        ? uploadedToFileData(tableFiles[0])
+        : undefined;
 
-    submitMaterialChange({
-      projectId: project.id,
-      originalMaterial: form.originalMaterial,
-      newMaterial: form.newMaterial,
-      originalPrice: parseFloat(form.originalPrice),
-      newPrice: parseFloat(form.newPrice),
-      quantity: parseFloat(form.quantity),
-      priceDifference: diffCalc.difference,
-      differenceRate: diffCalc.rate,
-      comparisonTable,
-      requiresApproval: diffCalc.needApproval,
-      reason: form.reason,
-    });
-
-    if (diffCalc.needApproval) {
-      addApproval({
-        type: "material",
-        title: `材料变更待审批：${form.newMaterial}`,
-        targetId: "",
+      await submitMaterialChange({
         projectId: project.id,
-        projectName: project.name,
-        applicant: currentUser.name,
-        submittedAt: new Date().toISOString(),
-        deadline: new Date(Date.now() + 3 * 86400000).toISOString(),
-        approverId: project.participants.culturalUnitId || currentUser.id,
+        originalMaterial: form.originalMaterial,
+        newMaterial: form.newMaterial,
+        originalPrice: parseFloat(form.originalPrice),
+        newPrice: parseFloat(form.newPrice),
+        quantity: parseFloat(form.quantity),
+        priceDifference: diffCalc.difference,
+        differenceRate: diffCalc.rate,
+        comparisonTable,
+        requiresApproval: diffCalc.needApproval,
+        reason: form.reason,
       });
-    }
 
-    pushMessage({
-      toUserId:
-        diffCalc.needApproval
-          ? project.participants.culturalUnitId || currentUser.id
-          : currentUser.id,
-      type: "material",
-      title: diffCalc.needApproval
-        ? `材料变更待审批：差异率 ${diffCalc.rate}%`
-        : `材料变更已自动批准`,
-      content: `原「${form.originalMaterial}」变更为「${form.newMaterial}」，${
-        diffCalc.difference >= 0 ? "增加" : "减少"
-      } ${formatCurrency(Math.abs(diffCalc.difference))}，差异率 ${Math.abs(
-        diffCalc.rate
-      )}%。${
-        diffCalc.needApproval
-          ? "因差异率超过 10%，需文保单位审批。"
-          : "系统已自动批准。"
-      }`,
-      relatedId: { type: "material", id: "", projectId: project.id },
-      urgent: diffCalc.needApproval,
-    });
+      await fetchMaterialChanges(projectId || "");
 
-    setTimeout(() => {
-      setSubmitting(false);
+      const latestChanges = useProjectStore.getState().getMaterialChangesByProjectId(project.id);
+      const created = latestChanges[latestChanges.length - 1];
+      const needApproval = created?.requiresApproval ?? diffCalc.needApproval;
+
+      if (needApproval) {
+        addApproval({
+          type: "material",
+          title: `材料变更待审批：${form.newMaterial}`,
+          targetId: created?.id || "",
+          projectId: project.id,
+          projectName: project.name,
+          applicant: currentUser.name,
+          submittedAt: new Date().toISOString(),
+          deadline: new Date(Date.now() + 3 * 86400000).toISOString(),
+          approverId: project.participants.culturalUnitId || currentUser.id,
+        });
+      }
+
+      pushMessage({
+        toUserId:
+          needApproval
+            ? project.participants.culturalUnitId || currentUser.id
+            : currentUser.id,
+        type: "material",
+        title: needApproval
+          ? `材料变更待审批：差异率 ${diffCalc.rate}%`
+          : `材料变更已自动批准`,
+        content: `原「${form.originalMaterial}」变更为「${form.newMaterial}」，${
+          diffCalc.difference >= 0 ? "增加" : "减少"
+        } ${formatCurrency(Math.abs(diffCalc.difference))}，差异率 ${Math.abs(
+          diffCalc.rate
+        )}%。${
+          needApproval
+            ? "因差异率超过 10%，需文保单位审批。"
+            : "系统已自动批准。"
+        }`,
+        relatedId: { type: "material", id: created?.id || "", projectId: project.id },
+        urgent: needApproval,
+      });
+
       setForm(EMPTY_FORM);
       setTableFiles([]);
       setActiveTab("list");
-    }, 600);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const handleApprove = (change: MaterialChange) => {
+  const handleApprove = async (change: MaterialChange) => {
     if (!currentUser) return;
-    reviewMaterialChange(change.id, true, currentUser.id);
+    await reviewMaterialChange(change.id, true, currentUser.id);
+    await fetchMaterialChanges(projectId || "");
     pushMessage({
       toUserId: project?.participants.constructionTeamId || currentUser.id,
       type: "material",
@@ -186,9 +212,10 @@ export default function MaterialChange() {
     });
   };
 
-  const handleConfirmReject = (change: MaterialChange) => {
+  const handleConfirmReject = async (change: MaterialChange) => {
     if (!currentUser) return;
-    reviewMaterialChange(change.id, false, currentUser.id, rejectReason);
+    await reviewMaterialChange(change.id, false, currentUser.id, rejectReason);
+    await fetchMaterialChanges(projectId || "");
     pushMessage({
       toUserId: project?.participants.constructionTeamId || currentUser.id,
       type: "material",
@@ -205,6 +232,15 @@ export default function MaterialChange() {
   const selected = materialChanges.find((m) => m.id === selectedId);
   const canReview =
     currentUser?.role === "cultural" || currentUser?.role === "supervision";
+
+  if (loading) {
+    return (
+      <div className="p-8 text-center text-heritage-500">
+        <div className="w-12 h-12 mx-auto mb-3 border-4 border-gold-300 border-t-gold-600 rounded-full animate-spin" />
+        <p>加载中...</p>
+      </div>
+    );
+  }
 
   if (!project) {
     return (

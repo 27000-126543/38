@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useUserStore } from "../../store/user";
 import { useMessageStore } from "../../store/message";
 import {
@@ -87,13 +87,27 @@ const CATEGORY_LIST: Array<{ value: MessageType | "all"; label: string; icon: JS
 
 export default function Messages() {
   const { currentUser } = useUserStore();
-  const { getMessagesByUser, markMessageRead, markAllRead } = useMessageStore();
+  const { getMessagesByUser, markMessageRead, markAllRead, fetchMessages, fetchUnreadCount } = useMessageStore();
 
   const [activeCategory, setActiveCategory] = useState<MessageType | "all">("all");
   const [selectedMessage, setSelectedMessage] = useState<Message | null>(null);
+  const [loading, setLoading] = useState(true);
 
   const userId = currentUser?.id || "u-001";
   const allMessages = useMemo(() => getMessagesByUser(userId), [getMessagesByUser, userId]);
+
+  useEffect(() => {
+    const load = async () => {
+      setLoading(true);
+      try {
+        await fetchMessages({ userId });
+        await fetchUnreadCount(userId);
+      } finally {
+        setLoading(false);
+      }
+    };
+    load();
+  }, [userId, fetchMessages, fetchUnreadCount]);
 
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = { all: allMessages.length };
@@ -120,9 +134,9 @@ export default function Messages() {
     return allMessages.filter((m) => m.type === activeCategory);
   }, [allMessages, activeCategory]);
 
-  const handleSelectMessage = (message: Message) => {
+  const handleSelectMessage = async (message: Message) => {
     if (!message.read) {
-      markMessageRead(message.id);
+      await markMessageRead(message.id);
     }
     setSelectedMessage(message);
   };
@@ -134,6 +148,15 @@ export default function Messages() {
     link.target = "_blank";
     link.click();
   };
+
+  if (loading) {
+    return (
+      <div className="p-8 text-center text-heritage-500">
+        <div className="w-12 h-12 mx-auto mb-3 border-4 border-gold-300 border-t-gold-600 rounded-full animate-spin" />
+        <p>加载中...</p>
+      </div>
+    );
+  }
 
   return (
     <div className="h-full flex gap-5">
@@ -187,7 +210,10 @@ export default function Messages() {
         </nav>
         <div className="mt-6 pt-4 border-t border-gold-200/50">
           <button
-            onClick={() => markAllRead(userId)}
+            onClick={async () => {
+              await markAllRead(userId);
+              await fetchUnreadCount(userId);
+            }}
             className="w-full text-sm text-gold-600 hover:text-gold-700 font-medium py-2 px-3 rounded-md hover:bg-gold-50 transition-colors flex items-center justify-center gap-2"
           >
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>

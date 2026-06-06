@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
@@ -21,6 +21,7 @@ import {
 import { useProjectStore } from "../../store/project";
 import { useMessageStore } from "../../store/message";
 import { useUserStore } from "../../store/user";
+import { api } from "../../services/api";
 import {
   formatDate,
   formatDateTime,
@@ -68,10 +69,27 @@ export default function Rectification() {
   const navigate = useNavigate();
   const project = useProjectStore((s) => s.getProjectById(projectId || ""));
   const processes = useProjectStore((s) => s.getProcessesByProjectId(projectId || ""));
+  const fetchProject = useProjectStore((s) => s.fetchProject);
+  const fetchProcesses = useProjectStore((s) => s.fetchProcesses);
   const rectifyProcess = useProjectStore((s) => s.rectifyProcess);
-  const submitAcceptance = useProjectStore((s) => s.submitAcceptance);
   const pushMessage = useMessageStore((s) => s.pushMessage);
   const currentUser = useUserStore((s) => s.currentUser);
+
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const load = async () => {
+      if (!projectId) return;
+      setLoading(true);
+      try {
+        await fetchProject(projectId);
+        await fetchProcesses(projectId);
+      } finally {
+        setLoading(false);
+      }
+    };
+    load();
+  }, [projectId, fetchProject, fetchProcesses]);
 
   const rectificationProcesses = useMemo(() => {
     return processes.filter(
@@ -117,70 +135,83 @@ export default function Rectification() {
     }
   };
 
-  const handleSubmitRectifyPlan = () => {
+  const handleSubmitRectifyPlan = async () => {
     if (!selectedProcess || !currentUser || !notice) return;
     setSubmitting(true);
 
-    const planFile = planFiles[0] ? uploadedToFileData(planFiles[0]) : undefined;
+    try {
+      const planFile = planFiles[0] ? uploadedToFileData(planFiles[0]) : undefined;
 
-    rectifyProcess(selectedProcess.id, planFile);
+      await rectifyProcess(selectedProcess.id, planFile);
 
-    pushMessage({
-      toUserId: project?.participants.supervisorId || currentUser.id,
-      type: "approval",
-      title: `整改方案已提交：${selectedProcess.name}`,
-      content: `施工队已提交《${selectedProcess.name}》整改方案，请监理组织复查验收。`,
-      relatedId: {
-        type: "rectification",
-        id: notice.id,
-        projectId: project?.id,
-      },
-    });
+      pushMessage({
+        toUserId: project?.participants.supervisorId || currentUser.id,
+        type: "approval",
+        title: `整改方案已提交：${selectedProcess.name}`,
+        content: `施工队已提交《${selectedProcess.name}》整改方案，请监理组织复查验收。`,
+        relatedId: {
+          type: "rectification",
+          id: notice.id,
+          projectId: project?.id,
+        },
+      });
 
-    setTimeout(() => {
-      setSubmitting(false);
       setPlanFiles([]);
-    }, 600);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const handleReinspection = () => {
-    if (!selectedProcess || !project || !currentUser) return;
+  const handleReinspection = async () => {
+    if (!selectedProcess || !project || !currentUser || !selectedProcess.acceptance) return;
     const result = evaluateAcceptance(reinspectStandards);
     if (result === "pending") return;
 
     setSubmitting(true);
 
-    const updatedStandards = selectedProcess.acceptance?.standards.map((s) => {
-      const reinspect = reinspectStandards.find((r) => r.id === s.id);
-      return reinspect && reinspect.passed !== null ? reinspect : s;
-    }) || reinspectStandards;
+    try {
+      const updatedStandards = selectedProcess.acceptance?.standards.map((s) => {
+        const reinspect = reinspectStandards.find((r) => r.id === s.id);
+        return reinspect && reinspect.passed !== null ? reinspect : s;
+      }) || reinspectStandards;
 
-    submitAcceptance(selectedProcess.id, {
-      inspectorId: currentUser.id,
-      inspectionReport: selectedProcess.acceptance?.inspectionReport,
-      result: result as AcceptanceResult,
-      standards: updatedStandards,
-      remark: reinspectRemark,
-    });
+      await api.acceptance.reInspect(selectedProcess.acceptance.id, {
+        inspectorId: currentUser.id,
+        inspectionReport: selectedProcess.acceptance?.inspectionReport,
+        result: result as AcceptanceResult,
+        standards: updatedStandards,
+        remark: reinspectRemark,
+      });
 
-    pushMessage({
-      toUserId: project.participants.constructionTeamId || currentUser.id,
-      type: "acceptance",
-      title: `复查验收${result === "qualified" ? "合格" : "不合格"}：${selectedProcess.name}`,
-      content: `工序「${selectedProcess.name}」复查验收${result === "qualified" ? "合格，可解除锁定。" : "仍不合格，请继续整改。"}`,
-      relatedId: {
+      await fetchProcesses(projectId || "");
+
+      pushMessage({
+        toUserId: project.participants.constructionTeamId || currentUser.id,
         type: "acceptance",
-        id: selectedProcess.id,
-        projectId: project.id,
-      },
-      urgent: result === "unqualified",
-    });
+        title: `复查验收${result === "qualified" ? "合格" : "不合格"}：${selectedProcess.name}`,
+        content: `工序「${selectedProcess.name}」复查验收${result === "qualified" ? "合格，可解除锁定。" : "仍不合格，请继续整改。"}`,
+        relatedId: {
+          type: "acceptance",
+          id: selectedProcess.id,
+          projectId: project.id,
+        },
+        urgent: result === "unqualified",
+      });
 
-    setTimeout(() => {
-      setSubmitting(false);
       setReinspectRemark("");
-    }, 800);
+    } finally {
+      setSubmitting(false);
+    }
   };
+
+  if (loading) {
+    return (
+      <div className="p-8 text-center text-heritage-500">
+        <div className="w-12 h-12 mx-auto mb-3 border-4 border-gold-300 border-t-gold-600 rounded-full animate-spin" />
+        <p>加载中...</p>
+      </div>
+    );
+  }
 
   if (!project) {
     return (
